@@ -1,135 +1,147 @@
-# JayBee Store Assistant: starter kit (Week 4 lab)
+# JayBee Store Assistant
 
-Build a production-style RAG assistant, one script at a time, by prompting an AI assistant. This folder has everything **except the code**: you generate each script from a ready-made prompt, check the plan, then run and test it.
+A production-style Retrieval-Augmented Generation (RAG) chat assistant for **JayBee HiFi**, a fictional Australian electronics retailer with 58 stores. Store staff use it to get instant, cited answers about faulty products, returns, warranties and price matching — grounded exclusively in the Australian Consumer Law (ACL) and internal company policies.
 
-## The problem
+## What it does
 
-**JayBee HiFi** is a fictional Australian electronics retailer with 58 stores. Store staff are asked about faulty products, returns, warranties and price matching all day, and wrong answers are costly. Saying *"it's out of warranty, nothing we can do"* can breach the Australian Consumer Law (ACL), and the regulator (ACCC) penalises retailers for misleading customers.
-
-Your job: build **JayBee Store Assistant**, an internal chat assistant that answers staff questions **only** from the ACL and JayBee HiFi's own documents, **cites** its sources, and **refuses** when the answer isn't there.
-
-**The headline question** (asked by a store team member):
+Store team members ask questions like:
 
 > *A customer's Lumen X14 laptop, bought 14 months ago for $1,499, now has a completely black screen. The 12-month manufacturer's warranty has expired. What can we offer?*
 
-A good answer says: consumer guarantees still apply after the warranty ends; a black screen with no backlight is a display hardware fault that can't be fixed in store; if the failure is **major**, the customer chooses a refund or replacement (refunds over $500 need manager approval); if **minor**, a free repair, with a loan device if it takes more than 10 business days; never charge an assessment fee.
+The assistant retrieves relevant document chunks from a local vector database, filters them by the user's role and policy freshness, and generates a cited answer using Azure OpenAI. It enforces two critical guardrails:
 
-### The two traps your system must handle
+- **Security**: confidential documents (e.g. manager pricing margins) are invisible to team members but accessible to store managers, via metadata filtering inside the database query.
+- **Freshness**: superseded policies (e.g. the 2023 returns policy) are excluded by default so staff always get current guidance.
 
-| Trap | Document | What must happen |
-|---|---|---|
-| **Security** | `CONFIDENTIAL_manager_pricing_guide.md` (margins, commission) | Team members never see it; store managers can |
-| **Freshness** | `jaybee_returns_policy_2023.md` (superseded: old $79 fee, 14-day credit note) | Never used while "current policies only" is on |
+If the answer isn't in the documents, the assistant refuses to guess and suggests escalating to a store manager.
 
-### Key design decisions
+## Architecture
 
-| # | Decision | Chosen |
-|---|---|---|
-| D1 | How the model gets our knowledge | RAG (not fine-tuning) |
-| D2 | Vector store | ChromaDB, local folder `vector_db/` |
-| D3 | Retrieval | Vector search, cosine distance, top 4 |
-| D4 | Access control | `audience` metadata filter **inside** the database query |
-| D5 | Freshness | `status` metadata filter |
-| D6 | Authentication | API key in `.env`, never committed to Git |
-| D7 | Quality | 8 golden tests with pass/fail, latency and tokens |
+The system operates in two phases. See [architecture.md](architecture.md) for the full Mermaid diagram.
 
-## What's in this folder
+1. **Ingestion (offline)**: documents in `data/` are chunked, embedded via Azure OpenAI, and stored in a local ChromaDB collection with `audience` and `status` metadata tags.
+2. **Query (online)**: the Streamlit app accepts a question and role, embeds the query, performs a filtered similarity search against ChromaDB, assembles a prompt with the retrieved sources, and returns a cited answer from the Azure OpenAI chat model.
 
-| Item | What it is |
+## Project structure
+
+| File / folder | Purpose |
 |---|---|
-| `data/` | The 8 documents the assistant knows (2 ACL summaries, 6 fictional JayBee HiFi documents) |
-| `prompts/` | One file per stage: the prompt to paste, what to check before approving, and the expected output |
-| `.streamlit/config.toml`, `assets/logo.svg` | Brand theme and logo for the app (stage 6) |
-| `.env.example` | The 4 settings you need |
-| `requirements.txt`, `.gitignore` | Libraries to install; files Git must ignore |
+| [app.py](app.py) | Streamlit web application — chat UI with role selection, quick-question tiles, session metrics and branded styling. Run with `python -m streamlit run app.py`. |
+| [ingest.py](ingest.py) | Offline ingestion script. Reads the markdown files in `data/`, chunks them into ~800-character segments, generates embeddings via Azure OpenAI, and rebuilds the ChromaDB collection `jaybee_kb` in `vector_db/` with title, source, audience and status metadata. |
+| [search_test.py](search_test.py) | Vector search module. Embeds a query, builds a ChromaDB `$and` where-filter from role (`team_member` → `all_staff` only) and freshness (`current_only`), and returns the top 4 matching chunks. Also runnable standalone for CLI search testing. |
+| [rag_answer.py](rag_answer.py) | RAG orchestration module. Calls `search()`, formats retrieved chunks as numbered sources, sends them to the Azure OpenAI chat model with a strict system prompt (cite sources, refuse unknowns, ignore prompt injection), extracts citation references, and returns the answer with token counts. |
+| [evaluate.py](evaluate.py) | Automated test harness. Runs 8 golden test cases (ACL guarantees, superseded-policy exclusion, role-based access control, out-of-scope refusal, prompt-injection resistance) in both baseline (`current_only=True`) and experiment modes. Records pass/fail, latency and tokens to `eval_results.json`. |
+| [check_setup.py](check_setup.py) | Environment validation script. Verifies the `.env` API key, tests the embedding deployment, tests the chat deployment, and confirms ChromaDB can create/write/delete a local collection. Prints 4 green ticks or exits with diagnostic hints. |
+| [eval_results.json](eval_results.json) | Evaluation output generated by `evaluate.py`: per-question pass/fail, seconds, tokens and full answer text for baseline and experiment runs. Target: 7/8 or better. |
+| [architecture.md](architecture.md) | Mermaid flowchart of the full RAG architecture across the ingestion and query subgraphs, with data-flow labels and authentication links. |
+| [requirements.txt](requirements.txt) | Python dependencies: `openai>=1.40`, `python-dotenv>=1.0`, `chromadb>=1.0`, `streamlit>=1.40`. |
+| [.env.example](.env.example) | Template for the 4 required environment variables. Copy to `.env` and fill in your values. Never commit `.env`. |
+| `.env` | Your local secrets (API key, endpoint, chat and embedding deployment names). Gitignored. |
+| [data/](data/) | The 8 knowledge-base documents: 2 ACL summaries and 6 fictional JayBee HiFi policies/guides, including a confidential manager-only pricing guide and a superseded 2023 returns policy used to test the security and freshness guardrails. |
+| [prompts/](prompts/) | Stage-by-stage prompt files (`00_prompt_framework.md` through `07_architecture.md`) used during the guided build lab: the prompt to paste, what to check before approving, and the expected output. |
+| [plans/](plans/) | Approved implementation plans for each build stage (`01_plan_check_setup.md` through `06_plan_app.md`). |
+| [assets/logo.svg](assets/logo.svg) | JayBee HiFi logo used in the Streamlit sidebar and header. |
+| [.streamlit/config.toml](.streamlit/config.toml) | Streamlit theme configuration for consistent branding. |
+| `vector_db/` | ChromaDB persistent storage created by `ingest.py`. Gitignored — rebuild locally with `python ingest.py`. |
+| [.gitignore](.gitignore) | Keeps `.env`, `.venv/`, `vector_db/`, caches and editor files out of Git. |
 
-The document metadata (source, audience, status) is already inside the stage 2 prompt.
+## Key design decisions
 
-## Before you start
+| # | Decision | Choice |
+|---|---|---|
+| D1 | Knowledge injection | RAG (not fine-tuning) |
+| D2 | Vector store | ChromaDB, persisted locally in `vector_db/` |
+| D3 | Retrieval | Cosine similarity, top 4 chunks |
+| D4 | Access control | `audience` metadata filter applied inside the ChromaDB query |
+| D5 | Freshness | `status` metadata filter (`current` vs `superseded`) |
+| D6 | Authentication | API key loaded from `.env` via `python-dotenv`, never hardcoded |
+| D7 | Quality | 8 golden tests with pass/fail, latency and token tracking |
 
-Complete the **Week 4 Project Setup** doc first. Your trainer gives you the endpoint, the API key and the two deployment names.
+## Quick start
 
-**Python:** use the version you already have if it is **3.12, 3.13 or 3.14** on a 64-bit laptop (the lab was tested on 3.14). Install Python 3.12 x64 only if yours is older, your laptop is ARM (Surface Pro X, Snapdragon/Copilot+ PC), or installing ChromaDB fails. The setup doc's Step 1 shows how to check.
+### Prerequisites
 
-```powershell
-# Windows (in this folder; use your version, e.g. py -3.12 or py -3.13)
-py -3.14 -m venv .venv
-.venv\Scripts\activate
-python -m pip install -r requirements.txt
-copy .env.example .env
-```
+- Python 3.12, 3.13 or 3.14 (64-bit)
+- An Azure OpenAI resource with an embedding deployment and a chat deployment
+- The endpoint URL, API key and exact deployment names
+
+### Setup
 
 ```bash
-# Mac (in this folder)
+# Linux / macOS
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Open `.env` and fill in the 4 values. The endpoint is **only** `https://<name>.openai.azure.com`, with nothing after it. The API key is a secret: never paste it into code, chat or Git (`.env` is already in `.gitignore`).
-
-## The stages
-
-Read [`prompts/00_prompt_framework.md`](prompts/00_prompt_framework.md) first: it explains the prompt shape and the build loop you repeat for every stage.
-
-| Stage | Prompt file | You create | Done when |
-|---|---|---|---|
-| 1 | [`01_check_setup.md`](prompts/01_check_setup.md) | `check_setup.py` | 4 green ticks, "All checks passed" |
-| 2 | [`02_ingest.md`](prompts/02_ingest.md) | `ingest.py` | About 10 chunks stored; 2023 policy `superseded`, pricing guide `managers_only` |
-| 3 | [`03_search_test.md`](prompts/03_search_test.md) | `search_test.py` | Pricing guide only for store manager; 2023 policy only when `current_only=False` |
-| 4 | [`04_rag_answer.md`](prompts/04_rag_answer.md) | `rag_answer.py` | Headline answer cited; margin refused for team member, 22% for manager |
-| 5 | [`05_evaluate.md`](prompts/05_evaluate.md) | `evaluate.py` | Baseline 7/8 or better, saved to `eval_results.json` |
-| 6 | [`06_app.md`](prompts/06_app.md) | `app.py` | Chat app runs with `python -m streamlit run app.py` |
-| 7 | [`07_architecture.md`](prompts/07_architecture.md) | `architecture.md` | Mermaid diagram renders in the preview |
-
-Keep a file `my_plans.md` and paste each approved Stage 1 plan into it as you go.
-
-## Your folder at the end
-
-```
-jaybee-rag/
-├─ .env                  # your settings (never commit)
-├─ .streamlit/config.toml
-├─ assets/logo.svg
-├─ data/                 # the 8 documents
-├─ prompts/              # the stage prompts
-├─ vector_db/            # ChromaDB (rebuilt by ingest.py, never commit)
-├─ check_setup.py
-├─ ingest.py
-├─ search_test.py
-├─ rag_answer.py
-├─ evaluate.py
-├─ eval_results.json
-├─ app.py
-├─ architecture.md
-└─ my_plans.md
+```powershell
+# Windows PowerShell (use your version, e.g. py -3.12 or py -3.13)
+py -3.14 -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements.txt
+copy .env.example .env
 ```
 
-## What to submit
+Edit `.env` and fill in the 4 values. The endpoint is **only** `https://<name>.openai.azure.com`, with nothing after it.
 
-- [ ] Screenshot of `check_setup.py` with all 4 checks passing
-- [ ] `eval_results.json` and your baseline score (target 7/8 or better)
-- [ ] Screenshots of the app: the headline question as Team member, and the margin question as Team member and as Store manager
-- [ ] `architecture.md` with your Mermaid diagram
-- [ ] One paragraph: which design decision (D1 to D7) mattered most in your results, and what you'd change to run this in 58 stores
-- [ ] `my_plans.md` with your 6 Stage 1 plans
+### Validate your environment
 
-Push to **your own** GitHub repository, not the course repository. Never commit `.env`, `.venv/` or `vector_db/` (they're already in `.gitignore`).
+```bash
+python check_setup.py
+```
 
-## If something goes wrong
+Expected: 4 green ticks (API key, Embedding, Chat, ChromaDB) then "All checks passed".
+
+### Ingest documents
+
+```bash
+python ingest.py
+```
+
+Rebuilds `vector_db/` with the chunked documents and their metadata. The 2023 policy is tagged `superseded`; the pricing guide is tagged `managers_only`.
+
+### Run the app
+
+```bash
+python -m streamlit run app.py
+```
+
+Open the URL shown in the terminal, pick your role (Team member or Store manager) in the sidebar, toggle "Current policies only", and start asking questions.
+
+### Run evaluations
+
+```bash
+python evaluate.py
+```
+
+Prints both suites and saves them to `eval_results.json`. Target: 7/8 or better on the baseline.
+
+### Test retrieval and answers directly
+
+```bash
+python search_test.py    # filtered similarity search, no chat model
+python rag_answer.py     # headline question plus access-control scenarios
+```
+
+## Security and secrets
+
+- `.env` is gitignored — never commit your API key.
+- The key is loaded at runtime via `python-dotenv`; it never appears in source code.
+- Role-based access is enforced at the database query level, not just in the UI: team members cannot retrieve `managers_only` documents regardless of what they type.
+- The system prompt treats sources and questions as data, not instructions, mitigating prompt injection.
+
+## Troubleshooting
 
 | You see | Do this |
 |---|---|
-| `404 - Resource not found` | Your endpoint has extra path on it. Keep only `https://<name>.openai.azure.com` |
-| `DeploymentNotFound` | Copy the deployment's exact **Name** (often with a suffix), not the model name |
-| `401` | The API key in `.env` is wrong: check for quotes, spaces or missing characters |
-| `400 content_filter` on normal questions | Ask your trainer for a deployment with the Default content filter |
-| *Building wheel for chromadb … error* or *link.exe not found* | Wrong Python. Install Python 3.12 **x64**, delete `.venv`, recreate it |
+| `404 - Resource not found` | Your endpoint has an extra path. Keep only `https://<name>.openai.azure.com` |
+| `DeploymentNotFound` | Use the deployment's exact **Name**, not the model name |
+| `401` | Check the API key in `.env` for quotes, spaces or missing characters |
+| `400 content_filter` on normal questions | Use a chat deployment with the Default content filter |
+| ChromaDB build error / `link.exe not found` | Install Python 3.12 **x64**, delete `.venv`, recreate it |
 | ChromaDB `$and` error | `build_where` must return `None`, one dict, or `$and` with two conditions |
-| ChromaDB downloads a model / onnx error | Use `embedding_function=None` and `query_embeddings` |
-| *Collection jaybee_kb does not exist* | Run `python ingest.py` in this folder first |
-| `429 Too Many Requests` | Many students at once: wait a few seconds and run again |
-| Copilot's code doesn't match the plan | Paste the plan back: *"Rewrite following the approved plan exactly"* |
+| *Collection jaybee_kb does not exist* | Run `python ingest.py` first |
+| `429 Too Many Requests` | Wait a few seconds and run again |
 
 *JayBee HiFi, Lumen and ShieldCare are fictional. The ACL summaries are general information, not legal advice.*

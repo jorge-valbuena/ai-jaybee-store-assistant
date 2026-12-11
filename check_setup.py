@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 import chromadb
@@ -70,7 +71,11 @@ def check_chat(client, deployment, prompt):
 
 def check_chromadb(embedding_vector):
     try:
-        db = chromadb.PersistentClient(path="vector_db")
+        project_dir = Path(__file__).resolve().parent
+        vector_db_dir = project_dir / "vector_db"
+        vector_db_dir.mkdir(parents=True, exist_ok=True)
+
+        db = chromadb.PersistentClient(path=str(vector_db_dir))
         collection = db.get_or_create_collection(
             name="setup_check",
             embedding_function=None,
